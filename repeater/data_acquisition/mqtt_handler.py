@@ -991,7 +991,8 @@ class MeshCoreToMqttPusher:
             "firmware_version": self.app_version,
             "radio": radio_config or self.radio_config,
             "client_version": f"openhop_repeater/{self.app_version}",
-            "stats": {**live_stats, "errors": 0, "queue_len": 0, **(extra_stats or {})},
+            # Defaults first so real provider values (errors, queue_len) win
+            "stats": {"errors": 0, "queue_len": 0, **live_stats, **(extra_stats or {})},
         }
 
         if location:

@@ -369,3 +369,27 @@ async def test_text_helper_send_cli_reply_uses_direct_path_from_client():
     assert bytes(reply_packet.path) == b"\xaa\xbb"
     assert reply_packet.path_len == 2
     helper._send_packet.assert_awaited_once_with(reply_packet, wait_for_ack=False)
+
+
+def test_protocol_request_resolves_read_only_guest_from_acl():
+    """Passwordless telemetry wiring: a blank-password guest registered in the
+    ACL must be resolvable by the REQ handler so status/telemetry requests
+    from that device can be decrypted and answered."""
+    from types import SimpleNamespace
+
+    from repeater.handler_helpers.acl import ACL
+
+    identity = SimpleNamespace(get_public_key=lambda: b"E" * 32)
+    acl = ACL(allow_read_only=True)
+    ok, _ = acl.authenticate_client(
+        client_identity=identity, shared_secret=b"S" * 32, password="", timestamp=5
+    )
+    assert ok is True
+
+    helper = ProtocolRequestHelper(identity_manager=MagicMock(), packet_injector=AsyncMock())
+    clients = helper._get_clients_from_acl(acl, b"E"[0])
+
+    assert len(clients) == 1
+    assert clients[0].shared_secret == b"S" * 32
+    assert clients[0].is_guest()
+    assert not clients[0].is_admin()

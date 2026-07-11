@@ -22,6 +22,11 @@ class HardwareStatsCollector:
     def __init__(self):
 
         self.start_time = time.time()
+        if PSUTIL_AVAILABLE:
+            # Prime the non-blocking CPU sampler: the first interval=None call
+            # returns a meaningless 0.0; every later call returns the usage
+            # since the previous call without sleeping.
+            psutil.cpu_percent(interval=None)
 
     def get_stats(self):
 
@@ -34,7 +39,7 @@ class HardwareStatsCollector:
             now = time.time()
 
             # CPU stats
-            cpu_percent = psutil.cpu_percent(interval=0.1)
+            cpu_percent = psutil.cpu_percent(interval=None)
             cpu_count = psutil.cpu_count()
             cpu_freq = psutil.cpu_freq()
 

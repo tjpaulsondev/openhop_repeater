@@ -26,6 +26,10 @@ class ClientInfo:
         self.out_path_len = -1
         self.out_path = bytearray()
         self.sync_since = 0  # For room servers - timestamp of last synced message
+        # True only for passwordless read-only guests registered via the
+        # allow_read_only path. Password-authenticated clients are never
+        # anonymous, so guest churn can never evict a real client.
+        self.is_anonymous = False
 
     def is_admin(self) -> bool:
         return (self.permissions & PERM_ACL_ROLE_MASK) == PERM_ACL_ADMIN
@@ -106,13 +110,47 @@ class ACL:
         if not password:
             client = self.clients.get(pub_key)
             if client is None:
-                if self.allow_read_only:
-                    logger.info("Blank password, allowing read-only guest access")
-                    return True, PERM_ACL_GUEST
-                else:
+                if not self.allow_read_only:
                     logger.info("Blank password, sender not in ACL and read-only disabled")
                     return False, 0
+                if is_room_server:
+                    # Room-server guest access is out of scope for the
+                    # passwordless-telemetry feature and add_post() has no
+                    # permission gate, so we must NOT register an anonymous
+                    # writer here. Preserve the prior behavior: acknowledge
+                    # the login but create no ACL entry (inert guest).
+                    logger.info("Blank password read-only guest on room server (not registered)")
+                    return True, PERM_ACL_GUEST
+                # Repeater: register a read-only guest so follow-up status/
+                # telemetry REQ packets can resolve the client and derive the
+                # shared secret. Without this, passwordless telemetry never
+                # works past the login. Evict an older anonymous guest if the
+                # ACL is full, but never a password-authenticated client (so
+                # anonymous guests cannot lock out the admin).
+                if not self._make_room_for_client():
+                    logger.warning("ACL full of authenticated clients, cannot add read-only guest")
+                    return False, 0
+                client = ClientInfo(client_identity, PERM_ACL_GUEST)
+                client.is_anonymous = True
+                client.shared_secret = shared_secret
+                client.last_timestamp = timestamp
+                client.last_activity = int(time.time())
+                client.last_login_success = int(time.time())
+                self.clients[pub_key] = client
+                logger.info(f"Blank password, registered read-only guest {pub_key[:6].hex()}...")
+                return True, PERM_ACL_GUEST
+            # Existing client re-login with blank password: reject stale
+            # replays (the password path already does this).
+            if timestamp <= client.last_timestamp:
+                logger.warning(
+                    f"Possible replay of blank login; timestamp={timestamp}, "
+                    f"last={client.last_timestamp}"
+                )
+                return False, 0
             logger.info(f"ACL-based login for {pub_key[:6].hex()}...")
+            client.last_timestamp = timestamp
+            client.last_activity = int(time.time())
+            client.shared_secret = shared_secret
             return True, client.permissions
 
         permissions = 0
@@ -132,7 +170,9 @@ class ACL:
 
         client = self.clients.get(pub_key)
         if client is None:
-            if len(self.clients) >= self.max_clients:
+            # Evict an anonymous guest if needed so a real (password) login is
+            # never refused just because guests filled the ACL.
+            if not self._make_room_for_client():
                 logger.warning("ACL full, cannot add client")
                 return False, 0
 
@@ -152,6 +192,9 @@ class ACL:
         client.permissions &= ~PERM_ACL_ROLE_MASK
         client.permissions |= permissions
         client.shared_secret = shared_secret
+        # A password login makes this a real client; it must not be evicted
+        # as an anonymous guest afterwards.
+        client.is_anonymous = False
 
         # Store sync_since for room server clients
         if sync_since is not None:
@@ -160,6 +203,29 @@ class ACL:
 
         logger.info(f"Login success! Permissions: {'ADMIN' if client.is_admin() else 'GUEST'}")
         return True, client.permissions
+
+    def _make_room_for_client(self) -> bool:
+        """Ensure the ACL has room for one more client.
+
+        Returns True if there is (now) a free slot. When full, evicts the
+        least-recently-active anonymous read-only guest to make room; never
+        evicts a password-authenticated client. Returns False only when the
+        ACL is full of real clients.
+        """
+        if len(self.clients) < self.max_clients:
+            return True
+        anonymous = [
+            (key, info) for key, info in self.clients.items() if info.is_anonymous
+        ]
+        if not anonymous:
+            return False
+        victim_key = min(anonymous, key=lambda kv: kv[1].last_activity)[0]
+        del self.clients[victim_key]
+        logger.info(
+            f"Evicted least-recently-active anonymous guest {victim_key[:6].hex()}... "
+            f"to free an ACL slot"
+        )
+        return True
 
     def get_client(self, pub_key: bytes) -> Optional[ClientInfo]:
         return self.clients.get(pub_key[:PUB_KEY_SIZE])
