@@ -1570,7 +1570,14 @@ class SQLiteHandler:
                 result = conn.execute(purge_queries[table_name])
                 conn.commit()
                 logger.info(f"Purged {result.rowcount} rows from {table_name}")
-                return result.rowcount
+
+            if table_name == "packets":
+                # Running counters mirror the rows in the table; re-seed on
+                # the next read instead of serving stale totals
+                with self._cumulative_counts_lock:
+                    self._cumulative_counts = None
+
+            return result.rowcount
         except Exception as e:
             logger.error(f"Failed to purge table {table_name}: {e}")
             raise

@@ -78,3 +78,15 @@ def test_counts_reseed_after_retention_cleanup(tmp_path):
     handler.cleanup_old_data(days=7)
 
     assert handler.get_cumulative_counts()["rx_total"] == 0
+
+
+def test_counts_reseed_after_packet_table_purge(tmp_path):
+    """/api/db_purge empties the packets table via purge_table; the running
+    counters must reset instead of serving stale totals until restart."""
+    handler = SQLiteHandler(tmp_path)
+    handler.store_packet(_packet())
+    assert handler.get_cumulative_counts()["rx_total"] == 1
+
+    handler.purge_table("packets")
+
+    assert handler.get_cumulative_counts()["rx_total"] == 0
