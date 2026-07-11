@@ -261,7 +261,14 @@ async def test_text_helper_process_text_packet_routes_or_forwards():
     pkt_unknown = SimpleNamespace(payload=bytearray([0x55, 0x66]))
     assert await helper.process_text_packet(pkt_unknown) is False
 
-    h = AsyncMock()
+    awaited = []
+
+    async def h(pkt):
+        # Core handler sets packet.decrypted only on successful decrypt;
+        # the helper consumes the packet only in that case (#353).
+        awaited.append(pkt)
+        pkt.decrypted = {"text": "hi"}
+
     helper.handlers[0x10] = {"handler": h, "name": "id-a", "type": "repeater"}
     helper._on_message_received = AsyncMock()
     pkt = SimpleNamespace(payload=bytearray([0x10, 0x66]), mark_do_not_retransmit=MagicMock())
@@ -269,7 +276,7 @@ async def test_text_helper_process_text_packet_routes_or_forwards():
     handled = await helper.process_text_packet(pkt)
 
     assert handled is True
-    h.assert_awaited_once_with(pkt)
+    assert awaited == [pkt]
     helper._on_message_received.assert_awaited_once()
     pkt.mark_do_not_retransmit.assert_called_once()
 
