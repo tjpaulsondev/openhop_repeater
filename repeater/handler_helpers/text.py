@@ -237,6 +237,17 @@ class TextHelper:
                 # Let handler decrypt the message first
                 await handler_info["handler"](packet)
 
+                # The core handler sets packet.decrypted only on a successful
+                # decrypt. A failure means the 1-byte dest hash collided with
+                # another node's hash - the packet is not really for us and
+                # must stay forwardable (issue #353).
+                if not getattr(packet, "decrypted", None):
+                    logger.debug(
+                        f"TXT_MSG for hash 0x{dest_hash:02X} failed decrypt "
+                        f"(likely hash collision), allowing forward"
+                    )
+                    return False
+
                 # Call placeholder for custom processing
                 await self._on_message_received(
                     identity_name=handler_info["name"],
