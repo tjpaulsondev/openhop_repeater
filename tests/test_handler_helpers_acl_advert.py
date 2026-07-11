@@ -296,3 +296,128 @@ def test_advert_reload_config_and_cleanup_old_state_bounds_memory():
     assert "old" not in helper._recent_advert_hashes
     assert "pk" not in helper._penalty_until
     assert "oldpk" not in helper._bucket_state
+
+
+def test_blank_password_guest_is_registered_for_follow_up_requests():
+    """A read-only guest login must register the client (with its shared
+    secret) in the ACL, otherwise later GET_STATUS / telemetry REQ packets
+    cannot resolve the client and passwordless telemetry silently fails."""
+    from repeater.handler_helpers.acl import PUB_KEY_SIZE
+
+    identity = _FakeIdentity(b"B" * 32)
+    acl = ACL(allow_read_only=True)
+
+    ok, perms = acl.authenticate_client(
+        client_identity=identity,
+        shared_secret=b"S" * 32,
+        password="",
+        timestamp=123,
+    )
+
+    assert ok is True
+    assert perms == PERM_ACL_GUEST
+    client = acl.clients.get(identity.get_public_key()[:PUB_KEY_SIZE])
+    assert client is not None, "guest must be added to the ACL"
+    assert client.shared_secret == b"S" * 32, "shared secret needed to decrypt follow-up REQs"
+    assert client.is_guest()
+
+
+def test_blank_password_guests_rotate_within_capacity():
+    """Anonymous guests must never exceed max_clients: a new guest evicts the
+    least-recently-active existing guest rather than growing the ACL."""
+    from repeater.handler_helpers.acl import PUB_KEY_SIZE
+
+    acl = ACL(max_clients=1, allow_read_only=True)
+
+    ok1, _ = acl.authenticate_client(
+        client_identity=_FakeIdentity(b"C" * 32), shared_secret=b"S" * 32, password="", timestamp=1
+    )
+    ok2, _ = acl.authenticate_client(
+        client_identity=_FakeIdentity(b"D" * 32), shared_secret=b"S" * 32, password="", timestamp=2
+    )
+
+    assert ok1 is True
+    assert ok2 is True
+    assert len(acl.clients) == 1, "guests must rotate, never exceed max_clients"
+    assert (b"D" * 32)[:PUB_KEY_SIZE] in acl.clients
+    assert (b"C" * 32)[:PUB_KEY_SIZE] not in acl.clients
+
+
+def test_room_server_blank_password_guest_is_not_registered():
+    """Room servers must not auto-register anonymous writers (add_post has no
+    permission gate); the login is acknowledged but no ACL entry is created."""
+    acl = ACL(allow_read_only=True)
+    room_cfg = {"type": "room_server", "settings": {"guest_password": "g"}}
+
+    ok, perms = acl.authenticate_client(
+        client_identity=_FakeIdentity(b"R" * 32),
+        shared_secret=b"S" * 32,
+        password="",
+        timestamp=1,
+        target_identity_name="room-a",
+        target_identity_config=room_cfg,
+    )
+
+    assert ok is True
+    assert perms == PERM_ACL_GUEST
+    assert acl.clients == {}, "room server must not store an anonymous guest"
+
+
+def test_admin_login_evicts_anonymous_guest_when_full():
+    """An anonymous guest filling the ACL must not lock out the admin: a
+    password login evicts the guest to claim a slot."""
+    from repeater.handler_helpers.acl import PUB_KEY_SIZE
+
+    acl = ACL(max_clients=1, admin_password="admin", allow_read_only=True)
+
+    guest_ok, _ = acl.authenticate_client(
+        client_identity=_FakeIdentity(b"G" * 32), shared_secret=b"S" * 32, password="", timestamp=1
+    )
+    admin_ok, admin_perms = acl.authenticate_client(
+        client_identity=_FakeIdentity(b"A" * 32),
+        shared_secret=b"S" * 32,
+        password="admin",
+        timestamp=2,
+    )
+
+    assert guest_ok is True
+    assert admin_ok is True, "admin must not be locked out by an anonymous guest"
+    assert admin_perms == PERM_ACL_ADMIN
+    assert (b"G" * 32)[:PUB_KEY_SIZE] not in acl.clients
+    admin = acl.clients[(b"A" * 32)[:PUB_KEY_SIZE]]
+    assert admin.is_anonymous is False
+
+
+def test_anonymous_guest_does_not_evict_password_client():
+    """Guests may only evict other guests, never a password-authenticated
+    client - otherwise a guest flood could displace the admin."""
+    acl = ACL(max_clients=1, admin_password="admin", allow_read_only=True)
+
+    acl.authenticate_client(
+        client_identity=_FakeIdentity(b"A" * 32),
+        shared_secret=b"S" * 32,
+        password="admin",
+        timestamp=1,
+    )
+    guest_ok, _ = acl.authenticate_client(
+        client_identity=_FakeIdentity(b"G" * 32), shared_secret=b"S" * 32, password="", timestamp=2
+    )
+
+    assert guest_ok is False, "guest must not evict the admin"
+    assert len(acl.clients) == 1
+
+
+def test_blank_relogin_replay_is_rejected():
+    """A captured blank-password login must not be replayable to refresh a
+    registered guest."""
+    acl = ACL(allow_read_only=True)
+    pub = _FakeIdentity(b"C" * 32)
+
+    acl.authenticate_client(
+        client_identity=pub, shared_secret=b"S" * 32, password="", timestamp=10
+    )
+    replay_ok, _ = acl.authenticate_client(
+        client_identity=pub, shared_secret=b"S" * 32, password="", timestamp=10
+    )
+
+    assert replay_ok is False, "stale-timestamp blank re-login must be rejected"

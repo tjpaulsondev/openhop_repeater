@@ -111,7 +111,12 @@ repeater:
     # Guest password for limited access
     guest_password: "guest123"
 
-    # Allow read-only access for clients without password/not in ACL
+    # Allow read-only access for clients without password/not in ACL.
+    # When true, companions that log in with a blank password are registered
+    # as read-only guests and can fetch status/telemetry/neighbours over the
+    # air without any password. Admin commands and the access list remain
+    # password-protected. Note: max_clients above caps how many guests can
+    # register - raise it if several devices should poll telemetry.
     allow_read_only: false
 
     # JWT secret key for signing tokens (auto-generated if not provided)
