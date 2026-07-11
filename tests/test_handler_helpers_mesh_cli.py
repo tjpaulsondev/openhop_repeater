@@ -212,3 +212,19 @@ def test_misc_commands_and_routes():
     assert cli._cmd_log("log erase").startswith("Error:")
     assert cli._cmd_log("log") == "Error: Use journalctl to view logs"
     assert cli._cmd_log("log whatever") == "Unknown log command"
+
+
+def test_cmd_clock_reports_current_utc_time():
+    """The clock command must render current UTC (not local) wall-clock time."""
+    from datetime import datetime, timezone
+
+    cli = MeshCLI("/tmp/cfg.yaml", _base_config(), _cfg_mgr())
+
+    now = datetime.now(timezone.utc)
+    out = cli._cmd_clock("clock")
+
+    assert out.endswith("UTC")
+    assert f"{now.day}/{now.month}/{now.year}" in out
+    # hour matches now or now+1min rollover tolerance
+    rendered_hour = int(out.split(":")[0])
+    assert rendered_hour in (now.hour, (now.hour + 1) % 24)
