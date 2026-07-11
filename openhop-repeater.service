@@ -20,8 +20,10 @@ ExecStart=/opt/openhop_repeater/venv/bin/python -m repeater.main --config /etc/o
 Restart=on-failure
 RestartSec=5
 
-# Allow up to 10s for graceful shutdown before SIGKILL
-TimeoutStopSec=10
+# Allow generous time for graceful shutdown before SIGKILL. The daemon
+# quiesces and cleans up the radio (bounded SPI/GPIO work) during this window;
+# killing it part-way leaves the SX1262 un-resettable, so give it real margin.
+TimeoutStopSec=30
 
 # Resource limits
 MemoryHigh=256M

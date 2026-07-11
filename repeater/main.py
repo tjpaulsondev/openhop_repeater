@@ -1253,11 +1253,45 @@ class RepeaterDaemon:
         if self._main_task and not self._main_task.done():
             self._main_task.cancel()
 
+    # Bounds (seconds) for the two radio teardown steps. Kept as class
+    # attributes so they are easy to tune and to override in tests.
+    RADIO_QUIESCE_TIMEOUT = 6.0
+    RADIO_CLEANUP_TIMEOUT = 8.0
+
+    async def _quiesce_radio(self):
+        """Bring the radio to a known idle state (sleep/standby) early in
+        shutdown, while it is still responsive and there is ample time budget.
+
+        This is what prevents the SX1262 being SIGKILLed mid-RX and left in a
+        state the next start cannot reset ("can't set to standby"). It runs off
+        the event loop and is time-bounded so a stuck BUSY/SPI line can never
+        hang the whole shutdown.
+        """
+        radio = getattr(self, "radio", None)
+        sleep_fn = getattr(radio, "sleep", None)
+        if not callable(sleep_fn):
+            return
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(sleep_fn), timeout=self.RADIO_QUIESCE_TIMEOUT
+            )
+            logger.info("Radio quiesced (sleep) for shutdown")
+        except asyncio.TimeoutError:
+            logger.warning("Timeout quiescing radio during shutdown")
+        except Exception as e:
+            logger.warning(f"Error quiescing radio during shutdown: {e}")
+
     async def _shutdown(self):
         """Best-effort shutdown: stop background services and release hardware."""
         if self._shutdown_started:
             return
         self._shutdown_started = True
+
+        # Quiesce the radio FIRST, before the slower teardown below. Stopping RX
+        # and dropping the SX1262 to sleep up front (bounded, off-loop) leaves it
+        # in a clean state even if a later step is slow, so systemd never kills
+        # us mid-RX and the next start can reset the chip normally.
+        await self._quiesce_radio()
 
         # Stop companion frame servers first to close client sockets and child workers.
         for frame_server in getattr(self, "companion_frame_servers", []):
@@ -1323,10 +1357,17 @@ class RepeaterDaemon:
         except Exception as e:
             logger.warning(f"Error closing storage: {e}")
 
-        # Release radio resources
+        # Release radio resources. Bounded + off the event loop (like the HTTP
+        # and storage teardown above) so cleanup - which does blocking SPI/GPIO
+        # work (busy-wait up to 5s, interrupt-thread joins) - can never run past
+        # the shutdown budget and get SIGKILLed part-way through.
         if self.radio and hasattr(self.radio, "cleanup"):
             try:
-                self.radio.cleanup()
+                await asyncio.wait_for(
+                    asyncio.to_thread(self.radio.cleanup), timeout=self.RADIO_CLEANUP_TIMEOUT
+                )
+            except asyncio.TimeoutError:
+                logger.warning("Timeout cleaning up radio")
             except Exception as e:
                 logger.warning(f"Error cleaning up radio: {e}")
 
