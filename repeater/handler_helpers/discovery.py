@@ -34,6 +34,7 @@ class DiscoveryHelper:
         log_fn=None,
         debug_log_fn=None,
         response_jitter_ms: int = DEFAULT_DISCOVERY_RESPONSE_JITTER_MS,
+        mode_getter=None,
     ):
         """
         Initialize the discovery helper.
@@ -48,11 +49,18 @@ class DiscoveryHelper:
             response_jitter_ms: Upper bound (ms) for the randomized delay added before
                 transmitting a discovery response, to avoid multiple repeaters colliding
                 when answering the same broadcast. Set to 0 to disable (e.g. in tests).
+            mode_getter: Optional callable returning the current repeater mode
+                ("forward" / "monitor" / "no_tx"). Discovery responses are only
+                sent in forward mode - a repeater with repeat disabled must not
+                answer discovery like an active relay (issue #347). (Periodic
+                self-adverts are governed separately and are unaffected.) None
+                preserves the always-respond behavior.
         """
         self.local_identity = local_identity
         self.packet_injector = packet_injector  # Function to inject packets into router
         self.node_type = node_type
         self.response_jitter_ms = max(0, int(response_jitter_ms))
+        self.mode_getter = mode_getter
 
         # Create ControlHandler internally as a parsing utility
         self.control_handler = ControlHandler(
@@ -87,6 +95,19 @@ class DiscoveryHelper:
             request_data: Dictionary containing the parsed discovery request
         """
         try:
+            if self.mode_getter is not None:
+                # Coerce unknown/typo modes to "forward" so this gate can never
+                # disagree with the engine's forwarding decision (engine.py does
+                # the same); only a recognized non-forward mode silences us.
+                mode = self.mode_getter()
+                if mode not in ("forward", "monitor", "no_tx"):
+                    mode = "forward"
+                if mode != "forward":
+                    logger.info(
+                        f"Discovery request ignored (repeater mode '{mode}' - repeat disabled)"
+                    )
+                    return
+
             tag = request_data.get("tag", 0)
             filter_byte = request_data.get("filter", 0)
             prefix_only = request_data.get("prefix_only", False)

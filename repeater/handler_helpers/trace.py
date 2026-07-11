@@ -280,6 +280,21 @@ class TraceHelper:
         """
         if not trace_bytes or hash_width <= 0:
             return False
+
+        # A listen-only repeater must not participate in tracepath: appending
+        # our SNR and retransmitting both reveals the node and acts as a
+        # repeat (issue #348). Only gate when a real config dict is available.
+        config = getattr(self.repeater_handler, "config", None) if self.repeater_handler else None
+        if isinstance(config, dict):
+            # `repeater:` may be null in YAML -> `or {}`; coerce unknown modes
+            # to "forward" to stay consistent with the engine's decision.
+            mode = (config.get("repeater") or {}).get("mode", "forward")
+            if mode not in ("forward", "monitor", "no_tx"):
+                mode = "forward"
+            if mode != "forward":
+                logger.debug(f"Trace not forwarded (repeater mode '{mode}' - repeat disabled)")
+                return False
+
         snr_count = len(packet.path)
         byte_off = snr_count * hash_width
         if byte_off >= len(trace_bytes):
