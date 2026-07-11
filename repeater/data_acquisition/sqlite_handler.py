@@ -21,14 +21,14 @@ class SQLiteHandler:
         self._packet_stats_cache = {}
         self._packet_type_stats_cache = {}
         self._neighbors_cache = {"timestamp": 0.0, "value": None}
-        # Short time-based cache for the per-packet cumulative-counts aggregate
-        # (two full-table scans). The storage writer thread calls this once per
-        # recorded packet/duplicate; a few seconds of staleness is fine for the
-        # RRD/UI counters and stops a full scan running on every packet.
-        # Intentionally NOT cleared by _invalidate_hot_caches() — that runs on
-        # every write, which would defeat the cache under load.
-        self._cumulative_counts_cache = {"timestamp": 0.0, "value": None}
-        self._cumulative_counts_ttl_sec = 3.0
+        # Running cumulative packet counters. Seeded from a one-time aggregate
+        # scan on first use, then incremented in memory per stored packet —
+        # O(1) per packet instead of two full-table scans (which grow with up
+        # to 31 days of retention). Reset to None by cleanup_old_data() so the
+        # next read re-seeds and stays consistent with the rows actually in
+        # the table.
+        self._cumulative_counts = None
+        self._cumulative_counts_lock = threading.Lock()
         # Thread-local storage for persistent SQLite connections.
         # Opening a new connection on every DB call is expensive on SD-card
         # storage: each sqlite3.connect() call triggers file-system operations
@@ -714,6 +714,7 @@ class SQLiteHandler:
                     ),
                 )
                 self._invalidate_hot_caches()
+            self._increment_cumulative_counts(record)
 
         except Exception as e:
             logger.error(f"Failed to store packet in SQLite: {e}")
@@ -1613,15 +1614,31 @@ class SQLiteHandler:
                         f"Cleaned up {packets_deleted} old packets, {adverts_deleted} old adverts, {noise_deleted} old noise measurements, {crc_deleted} old CRC error records"
                     )
 
+            if packets_deleted > 0:
+                # Running counters mirror the rows in the table; re-seed on
+                # the next read so retention deletes are reflected
+                with self._cumulative_counts_lock:
+                    self._cumulative_counts = None
+
         except Exception as e:
             logger.error(f"Failed to cleanup old data: {e}")
 
     def get_cumulative_counts(self) -> dict:
-        now = time.time()
-        cached = self._cumulative_counts_cache.get("value")
-        cached_ts = float(self._cumulative_counts_cache.get("timestamp", 0.0))
-        if cached is not None and (now - cached_ts) < self._cumulative_counts_ttl_sec:
-            return cached
+        with self._cumulative_counts_lock:
+            if self._cumulative_counts is None:
+                self._cumulative_counts = self._load_cumulative_counts()
+            counts = self._cumulative_counts
+            if counts is None:
+                return {"rx_total": 0, "tx_total": 0, "drop_total": 0, "type_counts": {}}
+            return {
+                "rx_total": counts["rx_total"],
+                "tx_total": counts["tx_total"],
+                "drop_total": counts["drop_total"],
+                "type_counts": dict(counts["type_counts"]),
+            }
+
+    def _load_cumulative_counts(self) -> Optional[dict]:
+        """Seed the running counters with one aggregate scan of the table."""
         try:
             with self._connect() as conn:
                 conn.row_factory = sqlite3.Row
@@ -1650,18 +1667,31 @@ class SQLiteHandler:
                 """
                 ).fetchone()
 
-                result = {
+                return {
                     "rx_total": int(totals["rx_total"] or 0),
                     "tx_total": int(totals["tx_total"] or 0),
                     "drop_total": int(totals["drop_total"] or 0),
                     "type_counts": type_counts,
                 }
-                self._cumulative_counts_cache = {"timestamp": now, "value": result}
-                return result
 
         except Exception as e:
-            logger.error(f"Failed to get cumulative counts: {e}")
-            return {"rx_total": 0, "tx_total": 0, "drop_total": 0, "type_counts": {}}
+            logger.error(f"Failed to load cumulative counts: {e}")
+            return None
+
+    def _increment_cumulative_counts(self, record: dict) -> None:
+        """O(1) per-packet counter update; no-op until the first seed scan."""
+        with self._cumulative_counts_lock:
+            counts = self._cumulative_counts
+            if counts is None:
+                return
+            counts["rx_total"] += 1
+            if bool(record.get("transmitted", False)):
+                counts["tx_total"] += 1
+            else:
+                counts["drop_total"] += 1
+            pkt_type = int(record.get("type", 0) or 0)
+            key = f"type_{pkt_type}" if 0 <= pkt_type <= 15 else "type_other"
+            counts["type_counts"][key] = counts["type_counts"].get(key, 0) + 1
 
     def get_adverts_by_contact_type(
         self,
