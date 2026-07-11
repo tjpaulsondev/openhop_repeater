@@ -128,6 +128,10 @@ class RepeaterHandler(BaseHandler):
             logger.error(f"Failed to initialize StorageCollector: {e}")
             self.storage = None
 
+        # Set by the daemon after PacketRouter creation; used by live stats
+        # to report the real processing-queue depth (queue_len)
+        self.packet_router = None
+
         # Initialize background timer tracking
         self.last_noise_measurement = time.time()
         self.last_cache_cleanup = time.time()

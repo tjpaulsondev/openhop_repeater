@@ -137,26 +137,35 @@ class StorageCollector:
                 "queue_len": 0,
             }
 
-        uptime_secs = int(time.time() - self.repeater_handler.start_time)
+        handler = self.repeater_handler
+        uptime_secs = int(time.time() - handler.start_time)
 
         # Get airtime stats
-        airtime_stats = self.repeater_handler.airtime_mgr.get_stats()
+        airtime_stats = handler.airtime_mgr.get_stats()
 
-        # Get latest noise floor from database
+        # Radio CRC error counter (same source as firmware RepeaterStats n_recv_errors)
+        radio = getattr(getattr(handler, "dispatcher", None), "radio", None)
+        errors = int(getattr(radio, "crc_error_count", 0) or 0) if radio else 0
+
+        # Router processing-queue depth
+        router = getattr(handler, "packet_router", None)
+        queue_len = router.queue.qsize() if router is not None else 0
+
+        # Noise floor: the engine's background timer samples it every 30s;
+        # report None (never omit the key) when no measurement exists so
+        # observers can distinguish unknown from missing.
         noise_floor = None
-        try:
-            recent_noise = self.sqlite_handler.get_noise_floor_history(hours=0.5, limit=1)
-            if recent_noise and len(recent_noise) > 0:
-                noise_floor = recent_noise[-1].get("noise_floor_dbm")
-        except Exception as e:
-            logger.debug(f"Could not fetch noise floor: {e}")
+        get_cached = getattr(handler, "get_cached_noise_floor", None)
+        if callable(get_cached):
+            noise_floor = get_cached()
 
         stats = {
             "uptime_secs": uptime_secs,
-            "packets_sent": self.repeater_handler.forwarded_count,
-            "packets_received": self.repeater_handler.rx_count,
-            "errors": 0,
-            "queue_len": 0,  # N/A for Python repeater
+            "packets_sent": handler.forwarded_count,
+            "packets_received": handler.rx_count,
+            "errors": errors,
+            "queue_len": queue_len,
+            "noise_floor": noise_floor,
         }
 
         # Add airtime stats
@@ -164,10 +173,6 @@ class StorageCollector:
             stats["tx_air_secs"] = airtime_stats["total_airtime_ms"] / 1000
             stats["current_airtime_ms"] = airtime_stats["current_airtime_ms"]
             stats["utilization_percent"] = airtime_stats["utilization_percent"]
-
-        # Add noise floor if available
-        if noise_floor is not None:
-            stats["noise_floor"] = noise_floor
 
         return stats
 

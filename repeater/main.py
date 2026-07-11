@@ -220,6 +220,11 @@ class RepeaterDaemon:
             self.router = PacketRouter(self)
             await self.router.start()
 
+            # Expose the router to the engine so live stats can report the
+            # real processing-queue depth (queue_len) instead of a constant
+            if self.repeater_handler is not None:
+                self.repeater_handler.packet_router = self.router
+
             # Register router as entry point for ALL packets via fallback handler
             # All received packets flow through router → helpers → repeater engine
             self.dispatcher.register_fallback_handler(self._router_callback)
