@@ -2139,3 +2139,58 @@ class TestEngineRecordAndCleanupHelpers:
         handler.cleanup()
 
         fake_task.cancel.assert_called_once()
+
+
+# ===================================================================
+# Issue #308 regression — directed-path forwarding when this repeater
+# is an interim hop or the last hop of the path
+# ===================================================================
+
+
+class TestIssue308DirectedPathForwarding:
+    """Mirror the issue #308 topology (companion -> repeater(s) -> dest):
+    the repeater must strip its own hash from a directed path and still
+    retransmit - both as an interim hop and as the final hop - in 1-byte
+    and 2-byte path-hash modes."""
+
+    LOCAL_HASH_BYTES = bytes([0xB0, 0x1C, 0xE0])  # issue's OPENHOP01 b01ce0...
+
+    def _handler(self):
+        config = _make_config()
+        dispatcher = _make_dispatcher()
+        with (
+            patch("repeater.engine.StorageCollector"),
+            patch("repeater.engine.RepeaterHandler._start_background_tasks"),
+        ):
+            from repeater.engine import RepeaterHandler
+
+            return RepeaterHandler(
+                config, dispatcher, 0xB0, local_hash_bytes=self.LOCAL_HASH_BYTES
+            )
+
+    @pytest.mark.parametrize(
+        ("hash_size", "path", "expected_remaining"),
+        [
+            (1, bytes([0xB0]), []),  # last hop, 1-byte hashes
+            (1, bytes([0xB0, 0xC8]), [0xC8]),  # interim hop, 1-byte hashes
+            (2, bytes([0xB0, 0x1C]), []),  # last hop, 2-byte hashes
+            (2, bytes([0xB0, 0x1C, 0xC8, 0x67]), [0xC8, 0x67]),  # interim, 2-byte
+        ],
+        ids=["last-1B", "interim-1B", "last-2B", "interim-2B"],
+    )
+    def test_strips_own_hash_and_forwards(self, hash_size, path, expected_remaining):
+        from openhop_core.protocol.packet_utils import PathUtils
+
+        handler = self._handler()
+        pkt = _make_direct_packet(path=path)
+        pkt.path_len = PathUtils.encode_path_len(hash_size, len(path) // hash_size)
+
+        result = handler.direct_forward(pkt)
+
+        assert result is not None, "directed packet addressed to us must be repeated"
+        assert list(result.path) == expected_remaining
+        # The re-encoded path_len must preserve the hash-size bits, else a
+        # 2-byte-mode packet is mislabeled as 1-byte mode on the wire and
+        # every downstream hop misparses the path.
+        expected_len = PathUtils.encode_path_len(hash_size, len(expected_remaining) // hash_size)
+        assert result.path_len == expected_len
