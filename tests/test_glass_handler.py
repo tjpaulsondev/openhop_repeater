@@ -686,3 +686,42 @@ def test_build_ssl_context_raises_when_client_key_missing(tmp_path):
 
     with pytest.raises(RuntimeError, match="client_key_path"):
         handler._build_ssl_context("https://glass.example/inform")
+
+
+@pytest.fixture
+def chicago_tz(monkeypatch):
+    """Run the test under a non-UTC local timezone (issue #338)."""
+    if not hasattr(time, "tzset"):  # pragma: no cover - POSIX-only
+        pytest.skip("time.tzset() unavailable on this platform")
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_to_rfc3339_converts_naive_datetime_from_local_time(chicago_tz):
+    """Issue #338: a naive datetime is local wall-clock time and must be
+    converted to UTC, not merely relabeled with a Z suffix."""
+    from datetime import datetime
+
+    handler = GlassHandler(
+        config=_make_config(), daemon_instance=_DummyDaemon(), config_manager=_DummyConfigManager()
+    )
+
+    # 2026-07-01 12:00 in America/Chicago (CDT, UTC-5) is 17:00 UTC
+    result = handler._to_rfc3339_timestamp(datetime(2026, 7, 1, 12, 0, 0))
+
+    assert result == "2026-07-01T17:00:00Z"
+
+
+def test_to_rfc3339_converts_naive_iso_string_from_local_time(chicago_tz):
+    """Issue #338: a naive ISO string (no offset, no Z) is local wall-clock
+    time and must be converted to UTC, not relabeled."""
+    handler = GlassHandler(
+        config=_make_config(), daemon_instance=_DummyDaemon(), config_manager=_DummyConfigManager()
+    )
+
+    result = handler._to_rfc3339_timestamp("2026-07-01T12:00:00")
+
+    assert result == "2026-07-01T17:00:00Z"

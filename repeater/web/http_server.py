@@ -6,7 +6,6 @@ import re
 import secrets
 import threading
 from collections import deque
-from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -15,6 +14,7 @@ import cherrypy_cors
 
 from repeater.config import resolve_storage_dir
 from repeater.data_acquisition import SQLiteHandler
+from repeater.time_utils import epoch_to_utc_iso
 
 from .api_endpoints import APIEndpoints
 from .auth.api_tokens import APITokenManager
@@ -83,7 +83,7 @@ class LogBuffer(logging.Handler):
             entry = {
                 "id": self._next_log_id(),
                 "message": formatted_message,
-                "timestamp": datetime.fromtimestamp(record.created).isoformat(),
+                "timestamp": epoch_to_utc_iso(record.created),
                 "level": record.levelname,
                 "logger": record.name,
                 "module": record.module,

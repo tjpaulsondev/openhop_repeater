@@ -12,6 +12,8 @@ import cherrypy
 import yaml
 from openhop_core.protocol import CryptoUtils
 
+from repeater.time_utils import utc_now_iso
+
 from repeater import __version__
 from repeater.companion.identity_resolve import (
     derive_companion_public_key_hex,
@@ -2528,7 +2530,7 @@ class APIEndpoints:
                         {
                             "id": 0,
                             "message": "No logs available",
-                            "timestamp": datetime.now().isoformat(),
+                            "timestamp": utc_now_iso(),
                             "level": "INFO",
                             "logger": "HTTPServer",
                         }
