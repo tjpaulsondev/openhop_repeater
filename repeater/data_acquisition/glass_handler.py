@@ -1159,10 +1159,9 @@ class GlassHandler:
         else:
             dt = datetime.now(timezone.utc)
 
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        else:
-            dt = dt.astimezone(timezone.utc)
+        # A naive datetime is local wall-clock time; astimezone() converts it
+        # to UTC instead of relabeling it (issue #338).
+        dt = dt.astimezone(timezone.utc)
         return dt.isoformat().replace("+00:00", "Z")
 
     def _init_mqtt_publisher(self) -> None:

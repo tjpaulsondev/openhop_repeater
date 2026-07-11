@@ -1423,6 +1423,21 @@ def test_logs_hardware_stats_and_hardware_processes(cherrypy_ctx):
     assert api.hardware_processes()["success"] is False
 
 
+def test_logs_empty_fallback_timestamp_is_utc_aware(cherrypy_ctx):
+    """Issue #338: the empty-log placeholder timestamp must be tz-aware UTC."""
+    from datetime import datetime, timezone
+
+    del cherrypy_ctx
+    api = _make_api()
+
+    with patch("repeater.web.http_server._log_buffer", SimpleNamespace(logs=[])):
+        logs = api.logs()
+
+    parsed = datetime.fromisoformat(logs["logs"][0]["timestamp"])
+    assert parsed.utcoffset() is not None, "fallback timestamp must carry a UTC offset"
+    assert abs((parsed - datetime.now(timezone.utc)).total_seconds()) < 60
+
+
 def test_noise_floor_and_crc_endpoints(cherrypy_ctx):
     del cherrypy_ctx
     api = _make_api()

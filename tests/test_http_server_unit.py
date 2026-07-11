@@ -1,6 +1,8 @@
 import io
 import logging
 import sys
+import time
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -8,6 +10,18 @@ import cherrypy
 import pytest
 
 from repeater.web import http_server as hs
+
+
+@pytest.fixture
+def chicago_tz(monkeypatch):
+    """Run the test under a non-UTC local timezone (issue #338)."""
+    if not hasattr(time, "tzset"):  # pragma: no cover - POSIX-only
+        pytest.skip("time.tzset() unavailable on this platform")
+    monkeypatch.setenv("TZ", "America/Chicago")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
 
 
 def test_log_buffer_emit_collects_messages():
@@ -23,6 +37,19 @@ def test_log_buffer_emit_collects_messages():
     assert len(buf.logs) == 2
     assert buf.logs[-1]["level"] == "WARNING"
     assert "warn" in buf.logs[-1]["message"]
+
+
+def test_log_buffer_emit_timestamp_is_utc_aware(chicago_tz):
+    """Issue #338: log timestamps must be tz-aware UTC, not naive local time."""
+    buf = hs.LogBuffer(max_lines=5)
+    rec = logging.LogRecord("x", logging.INFO, __file__, 1, "hello", (), None)
+    rec.created = 1760000000.0  # 2025-10-09T08:53:20Z
+
+    buf.emit(rec)
+
+    parsed = datetime.fromisoformat(buf.logs[0]["timestamp"])
+    assert parsed.utcoffset() is not None, "timestamp must carry a UTC offset"
+    assert parsed == datetime.fromtimestamp(1760000000.0, timezone.utc)
 
 
 def test_log_buffer_emit_redacts_sensitive_values():
