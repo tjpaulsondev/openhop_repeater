@@ -927,12 +927,29 @@ class MeshCoreToMqttPusher:
     # ----------------------------------------------------------------
     # Packet helpers
     # ----------------------------------------------------------------
+    @staticmethod
+    def _ensure_utc_iso(value):
+        """Normalize an ISO timestamp string to tz-aware UTC (issue #305).
+
+        A naive string is local wall-clock time; converting (not relabeling)
+        keeps observer output consistent. Unparseable values pass through.
+        """
+        if not isinstance(value, str):
+            return value
+        try:
+            dt = datetime.fromisoformat(value)
+        except ValueError:
+            return value
+        return dt.astimezone(timezone.utc).isoformat()
+
     def _process_packet(self, pkt: dict) -> dict:
-        return {
+        merged = {
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "origin_id": self.public_key,
             **pkt,
         }
+        merged["timestamp"] = self._ensure_utc_iso(merged["timestamp"])
+        return merged
 
     def publish_packet(self, pkt: dict, subtopic="packets", retain=False):
         return self.publish(subtopic, self._process_packet(pkt), retain)
