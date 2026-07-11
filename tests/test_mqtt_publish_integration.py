@@ -236,3 +236,80 @@ def test_mqtt_published_packet_legacy_mqtt_format_uses_singular_packet_topic():
     payload_dict = json.loads(captured[0]["payload"])
     # Duration still flows through correctly even on the legacy topic
     assert int(payload_dict["duration"]) > 0
+
+
+def test_mqtt_published_packet_timestamp_is_utc_aware(monkeypatch):
+    """Issue #305: packet messages must carry tz-aware UTC timestamps like
+    status messages do, not naive local wall-clock strings."""
+    import time as _time
+    from datetime import datetime, timezone
+
+    import pytest as _pytest
+
+    if not hasattr(_time, "tzset"):  # pragma: no cover - POSIX-only guard
+        _pytest.skip("time.tzset() unavailable on this platform")
+
+    monkeypatch.setenv("TZ", "America/Chicago")
+    _time.tzset()
+    try:
+        config = _make_config(format_value="letsmesh", iata_code="LAX")
+        public_key_hex = "AB" * 32
+        pusher = MeshCoreToMqttPusher(local_identity=_FakeIdentity(public_key_hex), config=config)
+        captured = _attach_capturing_client(pusher.connections[0])
+
+        # 1700000000 = 2023-11-14T22:13:20Z (16:13:20 CST local)
+        packet_record = {
+            "timestamp": 1700000000.0,
+            "type": 4,
+            "route": 1,
+            "rssi": -90,
+            "snr": 7.5,
+            "score": 0.5,
+            "payload_length": 32,
+            "packet_hash": "DEADBEEF" + "00" * 4,
+            "raw_packet": bytes(range(40)).hex(),
+            "airtime_ms": 100.0,
+        }
+        record = PacketRecord.from_packet_record(
+            packet_record, origin="test-node", origin_id=public_key_hex.upper()
+        )
+        pusher.publish_packet(record.to_dict())
+
+        payload = json.loads(captured[0]["payload"])
+        parsed = datetime.fromisoformat(payload["timestamp"])
+        assert parsed.utcoffset() is not None, "packet timestamp must carry a UTC offset"
+        assert parsed == datetime.fromtimestamp(1700000000.0, timezone.utc)
+        assert payload["time"] == "22:13:20", "time field must be UTC, not local"
+        assert payload["date"] == "14/11/2023", "date field must be UTC, not local"
+    finally:
+        monkeypatch.undo()
+        _time.tzset()
+
+
+def test_process_packet_normalizes_stray_naive_timestamp(monkeypatch):
+    """Issue #305 defense-in-depth: if any caller hands publish_packet a naive
+    local-time timestamp string, _process_packet must convert it to UTC rather
+    than let it ship unlabeled."""
+    import time as _time
+    from datetime import datetime
+
+    import pytest as _pytest
+
+    if not hasattr(_time, "tzset"):  # pragma: no cover - POSIX-only guard
+        _pytest.skip("time.tzset() unavailable on this platform")
+
+    monkeypatch.setenv("TZ", "America/Chicago")
+    _time.tzset()
+    try:
+        config = _make_config(format_value="letsmesh", iata_code="LAX")
+        pusher = MeshCoreToMqttPusher(local_identity=_FakeIdentity("AB" * 32), config=config)
+
+        # 12:00 CDT (July, UTC-5) is 17:00 UTC
+        out = pusher._process_packet({"timestamp": "2026-07-01T12:00:00"})
+
+        parsed = datetime.fromisoformat(out["timestamp"])
+        assert parsed.utcoffset() is not None, "naive timestamp must be normalized to UTC"
+        assert parsed.isoformat() == "2026-07-01T17:00:00+00:00"
+    finally:
+        monkeypatch.undo()
+        _time.tzset()

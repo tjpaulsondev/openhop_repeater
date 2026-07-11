@@ -1,7 +1,7 @@
 """Storage utility classes and functions for data acquisition."""
 
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 
 
@@ -55,9 +55,10 @@ class PacketRecord:
         if "raw_packet" not in packet_record or not packet_record["raw_packet"]:
             return None
 
-        # Extract timestamp and format date/time
+        # Extract timestamp and format date/time as tz-aware UTC so observer
+        # consumers never see naive local wall-clock strings (issue #305)
         timestamp = packet_record.get("timestamp", 0)
-        dt = datetime.fromtimestamp(timestamp)
+        dt = datetime.fromtimestamp(timestamp, timezone.utc)
 
         # Format route type (1=Flood->F, 2=Direct->D, etc)
         route_map = {1: "F", 2: "D"}
