@@ -266,6 +266,10 @@ class RepeaterDaemon:
                     node_type=2,
                     log_fn=logger.info,
                     debug_log_fn=logger.debug,
+                    # Live mode lookup so "set repeat off" silences discovery
+                    # responses at runtime (issue #347). `or {}` guards a null
+                    # `repeater:` section in YAML.
+                    mode_getter=lambda: (self.config.get("repeater") or {}).get("mode", "forward"),
                 )
                 logger.info("Discovery processing helper initialized")
             else:
